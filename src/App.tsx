@@ -1,0 +1,128 @@
+import { Toaster } from "@/components/ui/toaster";
+import { Toaster as Sonner } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { AppSidebar } from "@/components/AppSidebar";
+import { ProtectedRoute } from "@/components/ProtectedRoute";
+import { MobileBottomNav } from "@/components/MobileBottomNav";
+import { TopNavBar } from "@/components/TopNavBar";
+import { SettingsProvider } from "@/contexts/SettingsContext";
+import Index from "./pages/Index";
+import Auth from "./pages/Auth";
+import Dashboard from "./pages/Dashboard";
+import Inventory from "./pages/Inventory";
+import Invoices from "./pages/Invoices";
+import InvoiceCreate from "./pages/InvoiceCreate";
+import Bills from "./pages/Bills";
+import BillCreate from "./pages/BillCreate";
+import BalanceSheet from "./pages/BalanceSheet";
+import Settings from "./pages/Settings";
+import Clients from "./pages/Clients";
+import ProfitAnalytics from "./pages/ProfitAnalytics";
+import Search from "./pages/Search";
+import Profile from "./pages/Profile";
+import NotFound from "./pages/NotFound";
+const queryClient = new QueryClient();
+const AppLayout = ({
+  children
+}: {
+  children: React.ReactNode;
+}) => <SidebarProvider>
+    <div className="flex min-h-screen w-full">
+      <AppSidebar />
+      <main className="flex-1 pb-16 md:pb-0 flex flex-col">
+        {/* Mobile Top Nav */}
+        <div className="md:hidden">
+          <TopNavBar />
+        </div>
+        {/* Desktop Header */}
+        <header className="hidden md:flex h-14 border-b items-center px-4 bg-background sticky top-0 z-10">
+          <SidebarTrigger />
+        </header>
+        <div className="flex-1">
+          {children}
+        </div>
+      </main>
+      <MobileBottomNav />
+    </div>
+  </SidebarProvider>;
+const App = () => (
+  <QueryClientProvider client={queryClient}>
+    <SettingsProvider>
+      <TooltipProvider>
+        <Toaster />
+        <Sonner />
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<Index />} />
+            <Route path="/auth" element={<Auth />} />
+            <Route path="/dashboard" element={<ProtectedRoute>
+                  <AppLayout>
+                    <Dashboard />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/inventory" element={<ProtectedRoute>
+                  <AppLayout>
+                    <Inventory />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/invoices" element={<ProtectedRoute>
+                  <AppLayout>
+                    <Invoices />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/invoices/new" element={<ProtectedRoute>
+                  <AppLayout>
+                    <InvoiceCreate />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/bills" element={<ProtectedRoute>
+                  <AppLayout>
+                    <Bills />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/bills/new" element={<ProtectedRoute>
+                  <AppLayout>
+                    <BillCreate />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/balance-sheet" element={<ProtectedRoute>
+                  <AppLayout>
+                    <BalanceSheet />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/clients" element={<ProtectedRoute>
+                  <AppLayout>
+                    <Clients />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/profit-analytics" element={<ProtectedRoute>
+                  <AppLayout>
+                    <ProfitAnalytics />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/settings" element={<ProtectedRoute>
+                  <AppLayout>
+                    <Settings />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/search" element={<ProtectedRoute>
+                  <AppLayout>
+                    <Search />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="/profile" element={<ProtectedRoute>
+                  <AppLayout>
+                    <Profile />
+                  </AppLayout>
+                </ProtectedRoute>} />
+            <Route path="*" element={<NotFound />} />
+          </Routes>
+        </BrowserRouter>
+      </TooltipProvider>
+    </SettingsProvider>
+  </QueryClientProvider>
+);
+export default App;

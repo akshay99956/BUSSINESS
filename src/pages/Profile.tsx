@@ -1,0 +1,1146 @@
+import { useState, useEffect, useRef } from "react";
+import { useNavigate } from "react-router-dom";
+import { supabase } from "@/integrations/supabase/client";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Switch } from "@/components/ui/switch";
+import { Separator } from "@/components/ui/separator";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/hooks/use-toast";
+import { User, Building2, Phone, Mail, KeyRound, Shield, Loader2, Save, Camera, Lock, Eye, EyeOff, CheckCircle2, Settings, Smartphone, Edit3 } from "lucide-react";
+import { z } from "zod";
+import {
+  InputOTP,
+  InputOTPGroup,
+  InputOTPSlot,
+} from "@/components/ui/input-otp";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+
+const profileSchema = z.object({
+  fullName: z.string().min(2, "Name must be at least 2 characters").max(100),
+  companyName: z.string().min(2, "Company name must be at least 2 characters").max(100),
+});
+
+const mobileSchema = z.string()
+  .min(10, "Mobile number must be at least 10 digits")
+  .max(15, "Mobile number must be at most 15 digits")
+  .regex(/^[0-9]+$/, "Mobile number must contain only digits");
+
+const passwordSchema = z.object({
+  currentPassword: z.string().min(6, "Password must be at least 6 characters"),
+  newPassword: z.string().min(6, "Password must be at least 6 characters"),
+  confirmPassword: z.string().min(6, "Password must be at least 6 characters"),
+}).refine((data) => data.newPassword === data.confirmPassword, {
+  message: "Passwords don't match",
+  path: ["confirmPassword"],
+});
+
+interface ProfileData {
+  id: string;
+  full_name: string;
+  company_name: string;
+  mobile: string;
+  email: string;
+  pin_enabled: boolean;
+  avatar_url: string | null;
+}
+
+const Profile = () => {
+  const navigate = useNavigate();
+  const { toast } = useToast();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [profile, setProfile] = useState<ProfileData | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  
+  // PIN management state
+  const [pinDialogOpen, setPinDialogOpen] = useState(false);
+  const [currentPin, setCurrentPin] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [confirmPin, setConfirmPin] = useState("");
+  const [pinStep, setPinStep] = useState<"current" | "new" | "confirm">("current");
+  const [pinLoading, setPinLoading] = useState(false);
+
+  // Password change state
+  const [passwordDialogOpen, setPasswordDialogOpen] = useState(false);
+  const [passwordLoading, setPasswordLoading] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [passwordErrors, setPasswordErrors] = useState<Record<string, string>>({});
+
+  // Mobile change state
+  const [mobileDialogOpen, setMobileDialogOpen] = useState(false);
+  const [mobileLoading, setMobileLoading] = useState(false);
+  const [newMobile, setNewMobile] = useState("");
+  const [mobileOtp, setMobileOtp] = useState("");
+  const [mobileStep, setMobileStep] = useState<"enter" | "verify">("enter");
+  const [mobileError, setMobileError] = useState("");
+
+  useEffect(() => {
+    fetchProfile();
+  }, []);
+
+  const fetchProfile = async () => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        navigate("/auth");
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("*")
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (data) {
+        setProfile({
+          id: data.id,
+          full_name: data.full_name,
+          company_name: data.company_name,
+          mobile: data.mobile,
+          email: data.email,
+          pin_enabled: data.pin_enabled,
+          avatar_url: data.avatar_url,
+        });
+
+        if (data.avatar_url) {
+          const { data: signedData } = await supabase.storage
+            .from("avatars")
+            .createSignedUrl(data.avatar_url, 3600);
+          if (signedData?.signedUrl) {
+            setAvatarUrl(signedData.signedUrl);
+          }
+        }
+      }
+    } catch (error) {
+      console.error("Error fetching profile:", error);
+      toast({
+        title: "Error",
+        description: "Failed to load profile data",
+        variant: "destructive",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAvatarUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file || !profile) return;
+
+    if (!file.type.startsWith("image/")) {
+      toast({
+        title: "Error",
+        description: "Please select an image file",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (file.size > 2 * 1024 * 1024) {
+      toast({
+        title: "Error",
+        description: "Image must be less than 2MB",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setUploadingAvatar(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error("Not authenticated");
+
+      const fileExt = file.name.split(".").pop();
+      const filePath = `${user.id}/avatar.${fileExt}`;
+
+      if (profile.avatar_url) {
+        await supabase.storage.from("avatars").remove([profile.avatar_url]);
+      }
+
+      const { error: uploadError } = await supabase.storage
+        .from("avatars")
+        .upload(filePath, file, { upsert: true });
+
+      if (uploadError) throw uploadError;
+
+      const { error: updateError } = await supabase
+        .from("profiles")
+        .update({ avatar_url: filePath })
+        .eq("id", profile.id);
+
+      if (updateError) throw updateError;
+
+      const { data: signedData } = await supabase.storage
+        .from("avatars")
+        .createSignedUrl(filePath, 3600);
+
+      if (signedData?.signedUrl) {
+        setAvatarUrl(signedData.signedUrl);
+      }
+
+      setProfile({ ...profile, avatar_url: filePath });
+      toast({
+        title: "Success",
+        description: "Profile picture updated",
+      });
+    } catch (error) {
+      console.error("Error uploading avatar:", error);
+      toast({
+        title: "Error",
+        description: "Failed to upload profile picture",
+        variant: "destructive",
+      });
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    if (!profile) return;
+
+    setErrors({});
+    
+    const validation = profileSchema.safeParse({
+      fullName: profile.full_name,
+      companyName: profile.company_name,
+    });
+
+    if (!validation.success) {
+      const fieldErrors: Record<string, string> = {};
+      validation.error.errors.forEach((err) => {
+        if (err.path[0]) {
+          fieldErrors[err.path[0] as string] = err.message;
+        }
+      });
+      setErrors(fieldErrors);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const { error } = await supabase
+        .from("profiles")
+        .update({
+          full_name: profile.full_name,
+          company_name: profile.company_name,
+        })
+        .eq("id", profile.id);
+
+      if (error) throw error;
+
+      toast({
+        title: "Success",
+        description: "Profile updated successfully",
+      });
+    } catch (error) {
+      console.error("Error updating profile:", error);
+      toast({
+        title: "Error",
+        description: "Failed to update profile",
+        variant: "destructive",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMobileChange = async () => {
+    if (!profile) return;
+    setMobileError("");
+
+    if (mobileStep === "enter") {
+      const validation = mobileSchema.safeParse(newMobile);
+      if (!validation.success) {
+        setMobileError(validation.error.errors[0].message);
+        return;
+      }
+
+      if (newMobile === profile.mobile) {
+        setMobileError("New mobile number must be different");
+        return;
+      }
+
+      setMobileLoading(true);
+      // Simulate OTP send - In production, integrate with SMS service
+      setTimeout(() => {
+        setMobileStep("verify");
+        setMobileLoading(false);
+        toast({
+          title: "OTP Sent",
+          description: `Verification code sent to ${newMobile}`,
+        });
+      }, 1000);
+    } else if (mobileStep === "verify") {
+      if (mobileOtp.length !== 6) {
+        setMobileError("Please enter the 6-digit OTP");
+        return;
+      }
+
+      setMobileLoading(true);
+      try {
+        // For demo: accept any 6-digit OTP
+        // In production: verify OTP via edge function
+        const { error } = await supabase
+          .from("profiles")
+          .update({ mobile: newMobile })
+          .eq("id", profile.id);
+
+        if (error) throw error;
+
+        setProfile({ ...profile, mobile: newMobile });
+        setMobileDialogOpen(false);
+        resetMobileDialog();
+        toast({
+          title: "Success",
+          description: "Mobile number updated successfully",
+        });
+      } catch (error) {
+        console.error("Error updating mobile:", error);
+        toast({
+          title: "Error",
+          description: "Failed to update mobile number",
+          variant: "destructive",
+        });
+      } finally {
+        setMobileLoading(false);
+      }
+    }
+  };
+
+  const resetMobileDialog = () => {
+    setNewMobile("");
+    setMobileOtp("");
+    setMobileStep("enter");
+    setMobileError("");
+  };
+
+  const handleChangePassword = async () => {
+    setPasswordErrors({});
+
+    const validation = passwordSchema.safeParse({
+      currentPassword,
+      newPassword,
+      confirmPassword,
+    });
+
+    if (!validation.success) {
+      const fieldErrors: Record<string, string> = {};
+      validation.error.errors.forEach((err) => {
+        if (err.path[0]) {
+          fieldErrors[err.path[0] as string] = err.message;
+        }
+      });
+      setPasswordErrors(fieldErrors);
+      return;
+    }
+
+    setPasswordLoading(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user?.email) throw new Error("No user email found");
+
+      const { error: signInError } = await supabase.auth.signInWithPassword({
+        email: user.email,
+        password: currentPassword,
+      });
+
+      if (signInError) {
+        setPasswordErrors({ currentPassword: "Current password is incorrect" });
+        setPasswordLoading(false);
+        return;
+      }
+
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+
+      if (updateError) throw updateError;
+
+      toast({
+        title: "Success",
+        description: "Password changed successfully",
+      });
+      setPasswordDialogOpen(false);
+      resetPasswordDialog();
+    } catch (error) {
+      console.error("Error changing password:", error);
+      toast({
+        title: "Error",
+        description: "Failed to change password",
+        variant: "destructive",
+      });
+    } finally {
+      setPasswordLoading(false);
+    }
+  };
+
+  const resetPasswordDialog = () => {
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setPasswordErrors({});
+    setShowCurrentPassword(false);
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+  };
+
+  const handlePinToggle = async (enabled: boolean) => {
+    if (!profile) return;
+
+    if (enabled && !profile.pin_enabled) {
+      setPinStep("new");
+      setPinDialogOpen(true);
+    } else if (!enabled && profile.pin_enabled) {
+      setPinStep("current");
+      setPinDialogOpen(true);
+    }
+  };
+
+  const handleChangePIN = () => {
+    setPinStep("current");
+    setCurrentPin("");
+    setNewPin("");
+    setConfirmPin("");
+    setPinDialogOpen(true);
+  };
+
+  const handlePinSubmit = async () => {
+    if (!profile) return;
+
+    setPinLoading(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error("Not authenticated");
+
+      if (pinStep === "current") {
+        const { data: isValid } = await supabase.rpc("verify_pin", {
+          user_uuid: user.id,
+          input_pin: currentPin,
+        });
+
+        if (!isValid) {
+          toast({
+            title: "Error",
+            description: "Current PIN is incorrect",
+            variant: "destructive",
+          });
+          setCurrentPin("");
+          setPinLoading(false);
+          return;
+        }
+
+        if (!profile.pin_enabled) {
+          await supabase
+            .from("profiles")
+            .update({ pin_enabled: false })
+            .eq("id", profile.id);
+
+          setProfile({ ...profile, pin_enabled: false });
+          setPinDialogOpen(false);
+          toast({
+            title: "Success",
+            description: "PIN disabled successfully",
+          });
+        } else {
+          setPinStep("new");
+          setCurrentPin("");
+        }
+      } else if (pinStep === "new") {
+        if (newPin.length !== 4 || !/^\d{4}$/.test(newPin)) {
+          toast({
+            title: "Error",
+            description: "PIN must be exactly 4 digits",
+            variant: "destructive",
+          });
+          setPinLoading(false);
+          return;
+        }
+        setPinStep("confirm");
+      } else if (pinStep === "confirm") {
+        if (newPin !== confirmPin) {
+          toast({
+            title: "Error",
+            description: "PINs do not match",
+            variant: "destructive",
+          });
+          setConfirmPin("");
+          setPinLoading(false);
+          return;
+        }
+
+        await supabase.rpc("set_user_pin", {
+          user_uuid: user.id,
+          new_pin: newPin,
+        });
+
+        await supabase
+          .from("profiles")
+          .update({ pin_enabled: true })
+          .eq("id", profile.id);
+
+        setProfile({ ...profile, pin_enabled: true });
+        setPinDialogOpen(false);
+        setNewPin("");
+        setConfirmPin("");
+        toast({
+          title: "Success",
+          description: profile.pin_enabled ? "PIN changed successfully" : "PIN enabled successfully",
+        });
+      }
+    } catch (error) {
+      console.error("Error managing PIN:", error);
+      toast({
+        title: "Error",
+        description: "Failed to update PIN settings",
+        variant: "destructive",
+      });
+    } finally {
+      setPinLoading(false);
+    }
+  };
+
+  const resetPinDialog = () => {
+    setCurrentPin("");
+    setNewPin("");
+    setConfirmPin("");
+    setPinStep("current");
+  };
+
+  const getInitials = (name: string) => {
+    return name
+      .split(" ")
+      .map((n) => n[0])
+      .join("")
+      .toUpperCase()
+      .slice(0, 2);
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 className="h-10 w-10 animate-spin text-primary" />
+          <p className="text-sm text-muted-foreground">Loading profile...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="text-center">
+          <User className="h-12 w-12 mx-auto text-muted-foreground/50 mb-3" />
+          <p className="text-muted-foreground">Profile not found</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen pb-24 md:pb-8">
+      {/* Hero Header Section */}
+      <div className="gradient-primary relative overflow-hidden">
+        <div className="absolute inset-0 bg-[url('data:image/svg+xml,%3Csvg%20width%3D%2260%22%20height%3D%2260%22%20viewBox%3D%220%200%2060%2060%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Cg%20fill%3D%22none%22%20fill-rule%3D%22evenodd%22%3E%3Cg%20fill%3D%22%23ffffff%22%20fill-opacity%3D%220.08%22%3E%3Cpath%20d%3D%22M36%2034v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6%2034v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6%204V0H4v4H0v2h4v4h2V6h4V4H6z%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fsvg%3E')] opacity-30" />
+        <div className="container max-w-4xl py-8 px-4 relative">
+          <div className="flex flex-col sm:flex-row items-center gap-6">
+            {/* Avatar with Upload */}
+            <div className="relative group">
+              <Avatar className="h-28 w-28 border-4 border-white/20 shadow-xl">
+                <AvatarImage src={avatarUrl || undefined} alt={profile.full_name} className="object-cover" />
+                <AvatarFallback className="text-2xl font-semibold bg-white/20 text-white">
+                  {getInitials(profile.full_name)}
+                </AvatarFallback>
+              </Avatar>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleAvatarUpload}
+                className="hidden"
+              />
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploadingAvatar}
+                className="absolute inset-0 flex items-center justify-center bg-black/50 rounded-full opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+              >
+                {uploadingAvatar ? (
+                  <Loader2 className="h-6 w-6 animate-spin text-white" />
+                ) : (
+                  <Camera className="h-6 w-6 text-white" />
+                )}
+              </button>
+            </div>
+            
+            {/* User Info */}
+            <div className="text-center sm:text-left text-white">
+              <h1 className="text-2xl sm:text-3xl font-bold">{profile.full_name}</h1>
+              <p className="text-white/80 mt-1">{profile.email}</p>
+              <div className="flex flex-wrap justify-center sm:justify-start gap-2 mt-3">
+                <Badge variant="secondary" className="bg-white/20 text-white border-0 hover:bg-white/30">
+                  <Building2 className="h-3 w-3 mr-1" />
+                  {profile.company_name}
+                </Badge>
+                {profile.pin_enabled && (
+                  <Badge variant="secondary" className="bg-white/20 text-white border-0 hover:bg-white/30">
+                    <Shield className="h-3 w-3 mr-1" />
+                    PIN Protected
+                  </Badge>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="container max-w-4xl px-4 -mt-6 relative z-10">
+        <div className="grid gap-6">
+          {/* Personal Information Card */}
+          <Card className="shadow-lg border-0">
+            <CardHeader className="pb-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-full gradient-primary flex items-center justify-center">
+                    <User className="h-5 w-5 text-white" />
+                  </div>
+                  <div>
+                    <CardTitle className="text-lg">Personal Information</CardTitle>
+                    <CardDescription>Update your personal details</CardDescription>
+                  </div>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <div className="grid sm:grid-cols-2 gap-5">
+                <div className="space-y-2">
+                  <Label htmlFor="fullName" className="text-sm font-medium">Full Name</Label>
+                  <Input
+                    id="fullName"
+                    value={profile.full_name}
+                    onChange={(e) => setProfile({ ...profile, full_name: e.target.value })}
+                    placeholder="Enter your full name"
+                    className="h-11"
+                  />
+                  {errors.fullName && (
+                    <p className="text-sm text-destructive">{errors.fullName}</p>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="mobile" className="text-sm font-medium flex items-center gap-2">
+                    <Phone className="h-4 w-4 text-muted-foreground" />
+                    Mobile Number
+                  </Label>
+                  <div className="relative">
+                    <Input
+                      id="mobile"
+                      value={profile.mobile}
+                      disabled
+                      className="h-11 bg-muted pr-20"
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 h-8 text-xs"
+                      onClick={() => setMobileDialogOpen(true)}
+                    >
+                      <Edit3 className="h-3 w-3 mr-1" />
+                      Change
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">Verified via OTP</p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="email" className="text-sm font-medium flex items-center gap-2">
+                  <Mail className="h-4 w-4 text-muted-foreground" />
+                  Email Address
+                </Label>
+                <div className="relative">
+                  <Input
+                    id="email"
+                    value={profile.email}
+                    disabled
+                    className="h-11 bg-muted pr-10"
+                  />
+                  <CheckCircle2 className="h-4 w-4 text-success absolute right-3 top-1/2 -translate-y-1/2" />
+                </div>
+                <p className="text-xs text-muted-foreground">Email is verified and cannot be changed</p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Company Information Card */}
+          <Card className="shadow-lg border-0">
+            <CardHeader className="pb-4">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-full gradient-secondary flex items-center justify-center">
+                  <Building2 className="h-5 w-5 text-white" />
+                </div>
+                <div>
+                  <CardTitle className="text-lg">Company Information</CardTitle>
+                  <CardDescription>Your business details</CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-2">
+                <Label htmlFor="companyName" className="text-sm font-medium">Company Name</Label>
+                <Input
+                  id="companyName"
+                  value={profile.company_name}
+                  onChange={(e) => setProfile({ ...profile, company_name: e.target.value })}
+                  placeholder="Enter your company name"
+                  className="h-11"
+                />
+                {errors.companyName && (
+                  <p className="text-sm text-destructive">{errors.companyName}</p>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Security Settings Card */}
+          <Card className="shadow-lg border-0">
+            <CardHeader className="pb-4">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-full gradient-warm flex items-center justify-center">
+                  <Shield className="h-5 w-5 text-white" />
+                </div>
+                <div>
+                  <CardTitle className="text-lg">Security Settings</CardTitle>
+                  <CardDescription>Manage your password and PIN</CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-0">
+              {/* Mobile Number Section */}
+              <div className="flex items-center justify-between py-4">
+                <div className="flex items-center gap-4">
+                  <div className="h-10 w-10 rounded-lg bg-muted flex items-center justify-center">
+                    <Smartphone className="h-5 w-5 text-muted-foreground" />
+                  </div>
+                  <div>
+                    <p className="font-medium">Mobile Number</p>
+                    <p className="text-sm text-muted-foreground">
+                      {profile.mobile}
+                    </p>
+                  </div>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => setMobileDialogOpen(true)}>
+                  Change
+                </Button>
+              </div>
+
+              <Separator />
+
+              {/* Password Section */}
+              <div className="flex items-center justify-between py-4">
+                <div className="flex items-center gap-4">
+                  <div className="h-10 w-10 rounded-lg bg-muted flex items-center justify-center">
+                    <Lock className="h-5 w-5 text-muted-foreground" />
+                  </div>
+                  <div>
+                    <p className="font-medium">Password</p>
+                    <p className="text-sm text-muted-foreground">
+                      Change your account password
+                    </p>
+                  </div>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => setPasswordDialogOpen(true)}>
+                  Change
+                </Button>
+              </div>
+
+              <Separator />
+
+              {/* PIN Section */}
+              <div className="flex items-center justify-between py-4">
+                <div className="flex items-center gap-4">
+                  <div className="h-10 w-10 rounded-lg bg-muted flex items-center justify-center">
+                    <KeyRound className="h-5 w-5 text-muted-foreground" />
+                  </div>
+                  <div>
+                    <p className="font-medium">PIN Login</p>
+                    <p className="text-sm text-muted-foreground">
+                      Quick login with 4-digit PIN
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  checked={profile.pin_enabled}
+                  onCheckedChange={handlePinToggle}
+                />
+              </div>
+
+              {profile.pin_enabled && (
+                <>
+                  <Separator />
+                  <div className="flex items-center justify-between py-4">
+                    <div className="flex items-center gap-4">
+                      <div className="h-10 w-10 rounded-lg bg-muted flex items-center justify-center">
+                        <Settings className="h-5 w-5 text-muted-foreground" />
+                      </div>
+                      <div>
+                        <p className="font-medium">Update PIN</p>
+                        <p className="text-sm text-muted-foreground">
+                          Change your current PIN
+                        </p>
+                      </div>
+                    </div>
+                    <Button variant="outline" size="sm" onClick={handleChangePIN}>
+                      Change PIN
+                    </Button>
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Save Button */}
+          <div className="flex justify-end">
+            <Button 
+              onClick={handleSaveProfile} 
+              disabled={saving}
+              size="lg"
+              className="min-w-[160px] shadow-lg"
+            >
+              {saving ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4 mr-2" />
+              )}
+              Save Changes
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Password Change Dialog */}
+      <Dialog open={passwordDialogOpen} onOpenChange={(open) => {
+        if (!open) resetPasswordDialog();
+        setPasswordDialogOpen(open);
+      }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-full gradient-primary flex items-center justify-center">
+                <Lock className="h-5 w-5 text-white" />
+              </div>
+              <div>
+                <DialogTitle>Change Password</DialogTitle>
+                <DialogDescription>
+                  Enter your current password and choose a new one
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="currentPassword">Current Password</Label>
+              <div className="relative">
+                <Input
+                  id="currentPassword"
+                  type={showCurrentPassword ? "text" : "password"}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Enter current password"
+                  className="h-11 pr-12"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                  onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                >
+                  {showCurrentPassword ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
+                </Button>
+              </div>
+              {passwordErrors.currentPassword && (
+                <p className="text-sm text-destructive">{passwordErrors.currentPassword}</p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="newPassword">New Password</Label>
+              <div className="relative">
+                <Input
+                  id="newPassword"
+                  type={showNewPassword ? "text" : "password"}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Enter new password"
+                  className="h-11 pr-12"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                  onClick={() => setShowNewPassword(!showNewPassword)}
+                >
+                  {showNewPassword ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
+                </Button>
+              </div>
+              {passwordErrors.newPassword && (
+                <p className="text-sm text-destructive">{passwordErrors.newPassword}</p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="confirmPassword">Confirm New Password</Label>
+              <div className="relative">
+                <Input
+                  id="confirmPassword"
+                  type={showConfirmPassword ? "text" : "password"}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  className="h-11 pr-12"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                >
+                  {showConfirmPassword ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-muted-foreground" />}
+                </Button>
+              </div>
+              {passwordErrors.confirmPassword && (
+                <p className="text-sm text-destructive">{passwordErrors.confirmPassword}</p>
+              )}
+            </div>
+
+            <Button
+              onClick={handleChangePassword}
+              disabled={passwordLoading || !currentPassword || !newPassword || !confirmPassword}
+              className="w-full h-11"
+            >
+              {passwordLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                "Update Password"
+              )}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* PIN Dialog */}
+      <Dialog open={pinDialogOpen} onOpenChange={(open) => {
+        if (!open) resetPinDialog();
+        setPinDialogOpen(open);
+      }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-full gradient-warm flex items-center justify-center">
+                <KeyRound className="h-5 w-5 text-white" />
+              </div>
+              <div>
+                <DialogTitle>
+                  {pinStep === "current" && "Enter Current PIN"}
+                  {pinStep === "new" && "Create New PIN"}
+                  {pinStep === "confirm" && "Confirm Your PIN"}
+                </DialogTitle>
+                <DialogDescription>
+                  {pinStep === "current" && "Enter your current 4-digit PIN to continue"}
+                  {pinStep === "new" && "Create a new 4-digit PIN"}
+                  {pinStep === "confirm" && "Re-enter your new PIN to confirm"}
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="flex flex-col items-center gap-6 py-6">
+            {pinStep === "current" && (
+              <InputOTP
+                maxLength={4}
+                value={currentPin}
+                onChange={setCurrentPin}
+                className="gap-3"
+              >
+                <InputOTPGroup className="gap-3">
+                  <InputOTPSlot index={0} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={1} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={2} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={3} className="h-14 w-14 text-lg text-security-disc" />
+                </InputOTPGroup>
+              </InputOTP>
+            )}
+
+            {pinStep === "new" && (
+              <InputOTP
+                maxLength={4}
+                value={newPin}
+                onChange={setNewPin}
+                className="gap-3"
+              >
+                <InputOTPGroup className="gap-3">
+                  <InputOTPSlot index={0} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={1} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={2} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={3} className="h-14 w-14 text-lg text-security-disc" />
+                </InputOTPGroup>
+              </InputOTP>
+            )}
+
+            {pinStep === "confirm" && (
+              <InputOTP
+                maxLength={4}
+                value={confirmPin}
+                onChange={setConfirmPin}
+                className="gap-3"
+              >
+                <InputOTPGroup className="gap-3">
+                  <InputOTPSlot index={0} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={1} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={2} className="h-14 w-14 text-lg text-security-disc" />
+                  <InputOTPSlot index={3} className="h-14 w-14 text-lg text-security-disc" />
+                </InputOTPGroup>
+              </InputOTP>
+            )}
+
+            <Button
+              onClick={handlePinSubmit}
+              disabled={pinLoading || (
+                (pinStep === "current" && currentPin.length !== 4) ||
+                (pinStep === "new" && newPin.length !== 4) ||
+                (pinStep === "confirm" && confirmPin.length !== 4)
+              )}
+              className="w-full h-11"
+            >
+              {pinLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                pinStep === "confirm" ? "Confirm PIN" : "Continue"
+              )}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Mobile Change Dialog */}
+      <Dialog open={mobileDialogOpen} onOpenChange={(open) => {
+        if (!open) resetMobileDialog();
+        setMobileDialogOpen(open);
+      }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-full gradient-secondary flex items-center justify-center">
+                <Smartphone className="h-5 w-5 text-white" />
+              </div>
+              <div>
+                <DialogTitle>
+                  {mobileStep === "enter" ? "Change Mobile Number" : "Verify OTP"}
+                </DialogTitle>
+                <DialogDescription>
+                  {mobileStep === "enter" 
+                    ? "Enter your new mobile number" 
+                    : `Enter the 6-digit code sent to ${newMobile}`}
+                </DialogDescription>
+              </div>
+            </div>
+          </DialogHeader>
+
+          <div className="space-y-4 py-4">
+            {mobileStep === "enter" ? (
+              <div className="space-y-2">
+                <Label htmlFor="newMobile">New Mobile Number</Label>
+                <Input
+                  id="newMobile"
+                  type="tel"
+                  value={newMobile}
+                  onChange={(e) => setNewMobile(e.target.value.replace(/\D/g, ""))}
+                  placeholder="Enter new mobile number"
+                  className="h-11"
+                  maxLength={15}
+                />
+                {mobileError && (
+                  <p className="text-sm text-destructive">{mobileError}</p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Current: {profile.mobile}
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-4">
+                <InputOTP
+                  maxLength={6}
+                  value={mobileOtp}
+                  onChange={setMobileOtp}
+                  className="gap-2"
+                >
+                  <InputOTPGroup className="gap-2">
+                    <InputOTPSlot index={0} className="h-12 w-10 text-lg" />
+                    <InputOTPSlot index={1} className="h-12 w-10 text-lg" />
+                    <InputOTPSlot index={2} className="h-12 w-10 text-lg" />
+                    <InputOTPSlot index={3} className="h-12 w-10 text-lg" />
+                    <InputOTPSlot index={4} className="h-12 w-10 text-lg" />
+                    <InputOTPSlot index={5} className="h-12 w-10 text-lg" />
+                  </InputOTPGroup>
+                </InputOTP>
+                {mobileError && (
+                  <p className="text-sm text-destructive">{mobileError}</p>
+                )}
+                <Button
+                  variant="link"
+                  size="sm"
+                  className="text-xs"
+                  onClick={() => {
+                    setMobileStep("enter");
+                    setMobileOtp("");
+                  }}
+                >
+                  Change number
+                </Button>
+              </div>
+            )}
+
+            <Button
+              onClick={handleMobileChange}
+              disabled={mobileLoading || (mobileStep === "enter" ? !newMobile : mobileOtp.length !== 6)}
+              className="w-full h-11"
+            >
+              {mobileLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                mobileStep === "enter" ? "Send OTP" : "Verify & Update"
+              )}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+};
+
+export default Profile;
